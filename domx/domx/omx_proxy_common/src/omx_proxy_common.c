@@ -186,40 +186,46 @@ RPC_OMX_ERRORTYPE RPC_RegisterBuffer(OMX_HANDLETYPE hRPCCtx, int fd1, int fd2,
     else if(proxyBufferType == GrallocPointers)
     {
 #ifdef ENABLE_GRALLOC_BUFFERS
-		struct omx_pvr_data pvr_data;
+		/*
+		 * This gralloc hands out one ion dma-buf per plane, so each plane
+		 * is imported into the rpmsg-omx ion client like the planes of a
+		 * 2D descriptor; RPC_UnRegisterBuffer() releases both handles.
+		 */
+		struct ion_fd_data ion_data;
 
-		/* the kernel derives every plane's handle from the one export fd */
-		pvr_data.fd = fd1;
-		memset(pvr_data.handles, 0x0, sizeof(pvr_data.handles));
-		status = ioctl(pRPCCtx->fd_omx, OMX_IOCPVRREGISTER, &pvr_data);
+		ion_data.fd = fd1;
+		ion_data.handle = 0;
+		status = ioctl(pRPCCtx->fd_omx, OMX_IOCIONREGISTER, &ion_data);
 		if (status < 0) {
-			if (errno == ENOTTY) {
-				DOMX_ERROR("OMX_IOCPVRREGISTER not supported with current kernel version");
-			} else {
-				DOMX_ERROR("RegisterBuffer ioctl call failed");
-				eRPCError = RPC_OMX_ErrorInsufficientResources;
-			}
+			DOMX_ERROR("RegisterBuffer ioctl call failed for the gralloc Y plane");
+			eRPCError = RPC_OMX_ErrorInsufficientResources;
+			goto EXIT;
+		}
+		if (ion_data.handle)
+			*handle1 = (void *)ion_data.handle;
+		else
+		{
+			DOMX_ERROR("Registration failed - Invalid fd passed for gralloc - reg handle (Y) is NULL");
+			eRPCError = RPC_OMX_ErrorBadParameter;
 			goto EXIT;
 		}
 
-		if (pvr_data.handles[0])
-			*handle1 = pvr_data.handles[0];
-		else
+		if (fd2 >= 0)
 		{
-				DOMX_ERROR("Registration failed - Invalid fd passed for gralloc - reg handle (Y) is NULL");
-			    eRPCError = RPC_OMX_ErrorBadParameter;
-			    goto EXIT;
-		}
-		if(pvr_data.num_handles > 1)
-		{
-			if (pvr_data.handles[1])
-				*handle2 = pvr_data.handles[1];
-			else
+			ion_data.fd = fd2;
+			ion_data.handle = 0;
+			status = ioctl(pRPCCtx->fd_omx, OMX_IOCIONREGISTER, &ion_data);
+			if (status < 0 || !ion_data.handle)
 			{
-				DOMX_ERROR("Registration failed - Invalid fd passed for gralloc - reg handle (UV) is NULL num_handles: %d",pvr_data.num_handles);
-				eRPCError = RPC_OMX_ErrorBadParameter;
+				DOMX_ERROR("Registration failed - Invalid fd passed for gralloc - reg handle (UV) is NULL");
+				eRPCError = (status < 0) ? RPC_OMX_ErrorInsufficientResources :
+										   RPC_OMX_ErrorBadParameter;
+				ion_data.handle = (ion_user_handle_t)*handle1;
+				ioctl(pRPCCtx->fd_omx, OMX_IOCIONUNREGISTER, &ion_data);
+				*handle1 = NULL;
 				goto EXIT;
 			}
+			*handle2 = (void *)ion_data.handle;
 		}
 		else
 		{
