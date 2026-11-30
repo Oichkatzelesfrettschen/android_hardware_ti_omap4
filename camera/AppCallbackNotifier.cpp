@@ -99,7 +99,7 @@ void AppCallbackNotifier::EncoderDoneCb(void* main_jpeg, void* thumb_jpeg, Camer
             exif_section = FindSection(M_EXIF);
 
             if (exif_section) {
-                picture = mRequestMemory(-1, jpeg_size + exif_section->Size, 1, NULL);
+                picture = mRequestMemory(-1, jpeg_size + exif_section->Size, 1, mCallbackCookie);
                 if (picture && picture->data) {
                     exif->saveJpeg((unsigned char*) picture->data, jpeg_size + exif_section->Size);
                 }
@@ -107,7 +107,7 @@ void AppCallbackNotifier::EncoderDoneCb(void* main_jpeg, void* thumb_jpeg, Camer
             delete exif;
             cookie2 = NULL;
         } else {
-            picture = mRequestMemory(-1, jpeg_size, 1, NULL);
+            picture = mRequestMemory(-1, jpeg_size, 1, mCallbackCookie);
             if (picture && picture->data) {
                 memcpy(picture->data, encoded_mem->data, jpeg_size);
             }
@@ -425,7 +425,7 @@ void AppCallbackNotifier::notifyEvent()
                          ( mCameraHal->msgTypeEnabled(CAMERA_MSG_PREVIEW_METADATA) ) )
                         {
                         // WA for an issue inside CameraService
-                        camera_memory_t *tmpBuffer = mRequestMemory(-1, 1, 1, NULL);
+                        camera_memory_t *tmpBuffer = mRequestMemory(-1, 1, 1, mCallbackCookie);
 
                         mDataCb(CAMERA_MSG_PREVIEW_METADATA,
                                 tmpBuffer,
@@ -779,12 +779,12 @@ void AppCallbackNotifier::copyAndSendPictureFrame(CameraFrame* frame, int32_t ms
             size_t size;
 
             size = CameraHal::calculateBufferSize(frame->mBuffer->format, frame->mWidth, frame->mHeight);
-            picture = mRequestMemory(-1, size, 1, NULL);
+            picture = mRequestMemory(-1, size, 1, mCallbackCookie);
             if (picture && picture->data) {
                 copyCroppedNV12(frame, (unsigned char*) picture->data);
             }
         } else {
-            picture = mRequestMemory(-1, frame->mLength, 1, NULL);
+            picture = mRequestMemory(-1, frame->mLength, 1, mCallbackCookie);
 
             if (NULL != picture) {
                 dest = picture->data;
@@ -935,7 +935,7 @@ status_t AppCallbackNotifier::dummyRaw()
          ( NULL != mNotifyCb ) ){
 
         if ( mCameraHal->msgTypeEnabled(CAMERA_MSG_RAW_IMAGE) ) {
-            camera_memory_t *dummyRaw = mRequestMemory(-1, 1, 1, NULL);
+            camera_memory_t *dummyRaw = mRequestMemory(-1, 1, 1, mCallbackCookie);
 
             if ( NULL == dummyRaw ) {
                 CAMHAL_LOGEA("Dummy raw buffer allocation failed!");
@@ -1023,7 +1023,7 @@ void AppCallbackNotifier::notifyFrame()
                     Encoder_libjpeg::params *main_jpeg = NULL, *tn_jpeg = NULL;
                     void* exif_data = NULL;
                     const char *previewFormat = NULL;
-                    camera_memory_t* raw_picture = mRequestMemory(-1, frame->mLength, 1, NULL);
+                    camera_memory_t* raw_picture = mRequestMemory(-1, frame->mLength, 1, mCallbackCookie);
 
                     if(raw_picture) {
                         buf = raw_picture->data;
@@ -1245,7 +1245,7 @@ void AppCallbackNotifier::notifyFrame()
                         else
                             {
                             //TODO: Need to revisit this, should ideally be mapping the TILER buffer using mRequestMemory
-                            camera_memory_t* fakebuf = mRequestMemory(-1, sizeof(buffer_handle_t), 1, NULL);
+                            camera_memory_t* fakebuf = mRequestMemory(-1, sizeof(buffer_handle_t), 1, mCallbackCookie);
                             if( (NULL == fakebuf) || ( NULL == fakebuf->data) || ( NULL == frame->mBuffer))
                                 {
                                 CAMHAL_LOGEA("Error! One of the video buffers is NULL");
@@ -1615,7 +1615,7 @@ status_t AppCallbackNotifier::startPreviewCallbacks(android::CameraParameters &p
     mPreviewPixelFormat = CameraHal::getPixelFormatConstant(params.getPreviewFormat());
     size = CameraHal::calculateBufferSize(mPreviewPixelFormat, w, h);
 
-    mPreviewMemory = mRequestMemory(-1, size, AppCallbackNotifier::MAX_BUFFERS, NULL);
+    mPreviewMemory = mRequestMemory(-1, size, AppCallbackNotifier::MAX_BUFFERS, mCallbackCookie);
     if (!mPreviewMemory) {
         return NO_MEMORY;
     }
@@ -1767,7 +1767,7 @@ status_t AppCallbackNotifier::initSharedVideoBuffers(CameraBuffer *buffers, uint
 
         for (uint32_t i = 0; i < count; i++)
             {
-            videoMedatadaBufferMemory = mRequestMemory(-1, sizeof(video_metadata_t), 1, NULL);
+            videoMedatadaBufferMemory = mRequestMemory(-1, sizeof(video_metadata_t), 1, mCallbackCookie);
             if((NULL == videoMedatadaBufferMemory) || (NULL == videoMedatadaBufferMemory->data))
                 {
                 CAMHAL_LOGEA("Error! Could not allocate memory for Video Metadata Buffers");
