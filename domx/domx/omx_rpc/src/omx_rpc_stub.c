@@ -72,7 +72,8 @@
  * fit in the data area of the fixed-size packet; the reply copies the same
  * size back. */
 #define RPC_STRUCT_FITS(POS, SIZE, PACKETSIZE) \
-	((SIZE) <= (PACKETSIZE) - offsetof(struct omx_packet, data) && \
+	((PACKETSIZE) >= offsetof(struct omx_packet, data) && \
+	 (SIZE) <= (PACKETSIZE) - offsetof(struct omx_packet, data) && \
 	 (POS) <= (PACKETSIZE) - offsetof(struct omx_packet, data) - (SIZE))
 
 #define RPC_REFUSE_OVERSIZED(POS, SIZE, PACKETSIZE) do { \

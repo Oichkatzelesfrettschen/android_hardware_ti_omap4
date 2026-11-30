@@ -210,19 +210,25 @@ RPC_OMX_ERRORTYPE RPC_RegisterBuffer(OMX_HANDLETYPE hRPCCtx, int fd1, int fd2,
 			goto EXIT;
 		}
 
-		if (fd2 >= 0)
+		/* Callers encode an absent second plane as NULL (0) or as gralloc's -1. */
+		if (fd2 > 0)
 		{
 			ion_data.fd = fd2;
 			ion_data.handle = 0;
 			status = ioctl(pRPCCtx->fd_omx, OMX_IOCIONREGISTER, &ion_data);
 			if (status < 0 || !ion_data.handle)
 			{
-				DOMX_ERROR("Registration failed - Invalid fd passed for gralloc - reg handle (UV) is NULL");
+				DOMX_ERROR("RegisterBuffer failed for the gralloc UV plane (status %d)", status);
 				eRPCError = (status < 0) ? RPC_OMX_ErrorInsufficientResources :
 										   RPC_OMX_ErrorBadParameter;
+				ion_data.fd = -1;
 				ion_data.handle = (ion_user_handle_t)*handle1;
-				ioctl(pRPCCtx->fd_omx, OMX_IOCIONUNREGISTER, &ion_data);
-				*handle1 = NULL;
+				if (ioctl(pRPCCtx->fd_omx, OMX_IOCIONUNREGISTER, &ion_data) < 0)
+					DOMX_ERROR("Unregistering the gralloc Y plane failed; handle %p stays imported",
+						   *handle1);
+				else
+					*handle1 = NULL;
+				*handle2 = NULL;
 				goto EXIT;
 			}
 			*handle2 = (void *)ion_data.handle;
@@ -1092,7 +1098,9 @@ static OMX_ERRORTYPE PROXY_UseBuffer(OMX_IN OMX_HANDLETYPE hComponent,
 		 PROXY_checkRpcError();
 		if (pCompPrv->tBufList[currentBuffer].bufferAccessors[0].pRegBufferHandle)
 			pAuxBuf0 = pCompPrv->tBufList[currentBuffer].bufferAccessors[0].pRegBufferHandle;
-		if (pCompPrv->tBufList[currentBuffer].bufferAccessors[1].pRegBufferHandle)
+		/* A gralloc buffer without a second plane carries NULL, never its raw fd slot. */
+		if (pCompPrv->tBufList[currentBuffer].bufferAccessors[1].pRegBufferHandle ||
+		    pCompPrv->proxyPortBuffers[nPortIndex].proxyBufferType == GrallocPointers)
 			pPlatformPrivate->pAuxBuf1 = pCompPrv->tBufList[currentBuffer].bufferAccessors[1].pRegBufferHandle;
 
 		if (pPlatformPrivate->pMetaDataBuffer != NULL)
@@ -1406,11 +1414,14 @@ OMX_ERRORTYPE __PROXY_SetParameter(OMX_IN OMX_HANDLETYPE hComponent,
 				RPC_SetParameter(pCompPrv->hRemoteComp, nParamIndex, pParamStruct,
 					pLocBufNeedMap, nNumOfLocalBuf, &eCompReturn);
 #ifdef USE_ION
-			PROXY_checkRpcError();
+			/* Release the shared-buffer import before reporting the call's own status, so a refused or failed call does not leak it. */
 			if (pRegistered != NULL) {
-				eRPCError = RPC_UnRegisterBuffer(pCompPrv->hRemoteComp, pRegistered, NULL, IONPointers);
-				PROXY_checkRpcError();
+				RPC_OMX_ERRORTYPE eUnregError =
+					RPC_UnRegisterBuffer(pCompPrv->hRemoteComp, pRegistered, NULL, IONPointers);
+				if (eRPCError == RPC_OMX_ErrorNone)
+					eRPCError = eUnregError;
 			}
+			PROXY_checkRpcError();
 #endif
 		}
 	}
@@ -1509,13 +1520,17 @@ OMX_ERRORTYPE __PROXY_GetParameter(OMX_IN OMX_HANDLETYPE hComponent,
 #endif
 			eRPCError = RPC_GetParameter(pCompPrv->hRemoteComp, nParamIndex, pParamStruct,
 				pLocBufNeedMap, &eCompReturn);
-			PROXY_checkRpcError();
 #ifdef USE_ION
+			/* Release the shared-buffer import before reporting the call's own status, so a refused or failed call does not leak it. */
 			if (pRegistered != NULL) {
-				eRPCError = RPC_UnRegisterBuffer(pCompPrv->hRemoteComp, pRegistered, NULL, IONPointers);
-				PROXY_checkRpcError();
+				RPC_OMX_ERRORTYPE eUnregError =
+					RPC_UnRegisterBuffer(pCompPrv->hRemoteComp, pRegistered, NULL, IONPointers);
+				if (eRPCError == RPC_OMX_ErrorNone)
+					eRPCError = eUnregError;
 			}
+			PROXY_checkRpcError();
 #endif
+			PROXY_checkRpcError();
 		}
 	}
 
@@ -1593,11 +1608,14 @@ OMX_ERRORTYPE __PROXY_GetConfig(OMX_HANDLETYPE hComponent,
 		RPC_GetConfig(pCompPrv->hRemoteComp, nConfigIndex, pConfigStruct,
 			pLocBufNeedMap, &eCompReturn);
 #ifdef USE_ION
-	PROXY_checkRpcError();
+	/* Release the shared-buffer import before reporting the call's own status, so a refused or failed call does not leak it. */
 	if (pRegistered != NULL) {
-		eRPCError = RPC_UnRegisterBuffer(pCompPrv->hRemoteComp, pRegistered, NULL, IONPointers);
-		PROXY_checkRpcError();
+		RPC_OMX_ERRORTYPE eUnregError =
+			RPC_UnRegisterBuffer(pCompPrv->hRemoteComp, pRegistered, NULL, IONPointers);
+		if (eRPCError == RPC_OMX_ErrorNone)
+			eRPCError = eUnregError;
 	}
+	PROXY_checkRpcError();
 #endif
 
 	PROXY_checkRpcError();
@@ -1677,11 +1695,14 @@ OMX_ERRORTYPE __PROXY_SetConfig(OMX_IN OMX_HANDLETYPE hComponent,
 			pLocBufNeedMap, &eCompReturn);
 
 #ifdef USE_ION
-	PROXY_checkRpcError();
+	/* Release the shared-buffer import before reporting the call's own status, so a refused or failed call does not leak it. */
 	if (pRegistered != NULL) {
-		eRPCError = RPC_UnRegisterBuffer(pCompPrv->hRemoteComp, pRegistered, NULL, IONPointers);
-		PROXY_checkRpcError();
+		RPC_OMX_ERRORTYPE eUnregError =
+			RPC_UnRegisterBuffer(pCompPrv->hRemoteComp, pRegistered, NULL, IONPointers);
+		if (eRPCError == RPC_OMX_ErrorNone)
+			eRPCError = eUnregError;
 	}
+	PROXY_checkRpcError();
 #endif
 
 	PROXY_checkRpcError();
