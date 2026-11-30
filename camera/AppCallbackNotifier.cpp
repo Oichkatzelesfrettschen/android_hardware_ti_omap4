@@ -1859,13 +1859,28 @@ status_t AppCallbackNotifier::releaseRecordingFrame(const void* mem)
         frame = mVideoMetadataBufferReverseMap.valueFor(videoMetadataBuffer);
         CAMHAL_LOGVB("Releasing frame with videoMetadataBuffer=0x%x, videoMetadataBuffer->handle=0x%x & frame handle=0x%x\n",
                        videoMetadataBuffer, videoMetadataBuffer->pHandle, frame);
-#if defined(ANDROID_API_N_OR_LATER) && defined(CAMERAHAL_FREES_METADATA)
-        /* Stock N releases do not free metadata buffers, but a patch to
-         * frameworks/av can resolve this. Considering this wasn't the HAL's
-         * responsibility in previous releases it is recommended to use said
-         * patch instead of this, but the code is left for reference. */
-        native_handle_close(videoMetadataBuffer->pHandle);
-        native_handle_delete(videoMetadataBuffer->pHandle);
+#ifdef ANDROID_API_O_OR_LATER
+        /* The camera device 1.0 HIDL wrapper hands back a native_handle_clone
+         * of the frame handle in pHandle and leaves closing and deleting the
+         * clone to the HAL (CameraDevice::releaseRecordingFrameLocked). Its
+         * plain releaseRecordingFrame path leaves the HAL's own handle in
+         * pHandle, and that handle stays open. */
+        native_handle_t *ownHandle = NULL;
+        if (frame) {
+            if (mUseVideoBuffers) {
+                CameraBuffer *vBuf = mVideoMap.valueFor(frame->opaque);
+                if (vBuf) {
+                    ownHandle = (native_handle_t *) vBuf->opaque;
+                }
+            } else {
+                ownHandle = (native_handle_t *) camera_buffer_get_omx_ptr(frame);
+            }
+        }
+        if (videoMetadataBuffer->pHandle && videoMetadataBuffer->pHandle != ownHandle) {
+            native_handle_close(videoMetadataBuffer->pHandle);
+            native_handle_delete(videoMetadataBuffer->pHandle);
+            videoMetadataBuffer->pHandle = ownHandle;
+        }
 #endif
         }
     else
@@ -2009,3 +2024,4 @@ status_t AppCallbackNotifier::stop()
 
 } // namespace Camera
 } // namespace Ti
+
