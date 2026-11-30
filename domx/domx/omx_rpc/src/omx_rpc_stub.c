@@ -53,6 +53,7 @@
  *   INCLUDE FILES
  ******************************************************************/
 #include <errno.h>
+#include <stddef.h>
 #include <string.h>
 #include <stdio.h>
 #include <unistd.h>
@@ -66,6 +67,23 @@
 
 #include <linux/rpmsg_omx.h>
 #include "rpmsg_omx_defs.h"
+
+/* A structure is marshalled inline after the call header, so its nSize must
+ * fit in the data area of the fixed-size packet; the reply copies the same
+ * size back. */
+#define RPC_STRUCT_FITS(POS, SIZE, PACKETSIZE) \
+	((PACKETSIZE) >= offsetof(struct omx_packet, data) && \
+	 (SIZE) <= (PACKETSIZE) - offsetof(struct omx_packet, data) && \
+	 (POS) <= (PACKETSIZE) - offsetof(struct omx_packet, data) - (SIZE))
+
+#define RPC_REFUSE_OVERSIZED(POS, SIZE, PACKETSIZE) do { \
+	if (!RPC_STRUCT_FITS(POS, SIZE, PACKETSIZE)) { \
+		DOMX_ERROR("structure of %u bytes exceeds the RPC packet", \
+		    (unsigned)(SIZE)); \
+		*eCompReturn = OMX_ErrorBadParameter; \
+		goto EXIT; \
+	} \
+	} while (0)
 
 /******************************************************************
  *   EXTERNS
@@ -348,6 +366,7 @@ RPC_OMX_ERRORTYPE RPC_SetParameter(OMX_HANDLETYPE hRPCCtx,
 	RPC_SETFIELDVALUE(pData, nPos, hComp, OMX_HANDLETYPE);
 	RPC_SETFIELDVALUE(pData, nPos, nParamIndex, OMX_INDEXTYPE);
 	structSize = RPC_UTIL_GETSTRUCTSIZE(pCompParam);
+	RPC_REFUSE_OVERSIZED(nPos, structSize, nPacketSize);
 	RPC_SETFIELDCOPYGEN(pData, nPos, pCompParam, structSize);
 
 	RPC_sendPacket_sync(hCtx, pPacket, nPacketSize, nFxnIdx, pRetPacket,
@@ -419,6 +438,7 @@ RPC_OMX_ERRORTYPE RPC_GetParameter(OMX_HANDLETYPE hRPCCtx,
 	RPC_SETFIELDVALUE(pData, nPos, nParamIndex, OMX_INDEXTYPE);
 	nDataOffset = nPos;
 	structSize = RPC_UTIL_GETSTRUCTSIZE(pCompParam);
+	RPC_REFUSE_OVERSIZED(nPos, structSize, nPacketSize);
 	RPC_SETFIELDCOPYGEN(pData, nPos, pCompParam, structSize);
 
 	RPC_sendPacket_sync(hCtx, pPacket, nPacketSize, nFxnIdx, pRetPacket,
@@ -497,6 +517,7 @@ RPC_OMX_ERRORTYPE RPC_SetConfig(OMX_HANDLETYPE hRPCCtx,
 	RPC_SETFIELDVALUE(pData, nPos, hComp, OMX_HANDLETYPE);
 	RPC_SETFIELDVALUE(pData, nPos, nConfigIndex, OMX_INDEXTYPE);
 	structSize = RPC_UTIL_GETSTRUCTSIZE(pCompConfig);
+	RPC_REFUSE_OVERSIZED(nPos, structSize, nPacketSize);
 	RPC_SETFIELDCOPYGEN(pData, nPos, pCompConfig, structSize);
 
 	RPC_sendPacket_sync(hCtx, pPacket, nPacketSize, nFxnIdx, pRetPacket,
@@ -565,6 +586,7 @@ RPC_OMX_ERRORTYPE RPC_GetConfig(OMX_HANDLETYPE hRPCCtx,
 	RPC_SETFIELDVALUE(pData, nPos, nConfigIndex, OMX_INDEXTYPE);
 	nDataOffset = nPos;
 	structSize = RPC_UTIL_GETSTRUCTSIZE(pCompConfig);
+	RPC_REFUSE_OVERSIZED(nPos, structSize, nPacketSize);
 	RPC_SETFIELDCOPYGEN(pData, nPos, pCompConfig, structSize);
 
 	RPC_sendPacket_sync(hCtx, pPacket, nPacketSize, nFxnIdx, pRetPacket,
@@ -640,10 +662,12 @@ RPC_OMX_ERRORTYPE RPC_SendCommand(OMX_HANDLETYPE hRPCCtx,
 		/*The RPC_UTIL_GETSTRUCTSIZE will not work here since OMX_MARKTYPE structure
 		   does not have nSize field */
 		structSize = sizeof(OMX_MARKTYPE);
+		RPC_REFUSE_OVERSIZED(nPos, structSize, nPacketSize);
 		RPC_SETFIELDCOPYGEN(pData, nPos, pCmdData, structSize);
 	} else if (pCmdData != NULL)
 	{
 		structSize = RPC_UTIL_GETSTRUCTSIZE(pCmdData);
+		RPC_REFUSE_OVERSIZED(nPos, structSize, nPacketSize);
 		RPC_SETFIELDCOPYGEN(pData, nPos, pCmdData, structSize);
 	}
 

@@ -880,8 +880,8 @@ OMX_ERRORTYPE LOCAL_PROXY_H264ESECURE_EmptyThisBuffer(OMX_HANDLETYPE hComponent,
 		PROXY_checkRpcError();
 		if (pAuxBuf0)
 			pBufferHdr->pBuffer = pAuxBuf0;
-		if (pAuxBuf1)
-			((OMX_TI_PLATFORMPRIVATE *) pBufferHdr->pPlatformPrivate)->pAuxBuf1 = pAuxBuf1;
+		/* NULL when the buffer has no second plane; never the raw fd slot. */
+		((OMX_TI_PLATFORMPRIVATE *) pBufferHdr->pPlatformPrivate)->pAuxBuf1 = pAuxBuf1;
 #endif
 	}
 
