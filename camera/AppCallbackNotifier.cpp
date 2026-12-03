@@ -149,7 +149,13 @@ void AppCallbackNotifier::EncoderDoneCb(void* main_jpeg, void* thumb_jpeg, Camer
     if (encoded_mem) {
         encoded_mem->release(encoded_mem);
     }
-    delete exif;
+    if (exif) {
+        /* ~ExifElementsTable discards the JPEG section state that
+         * FindSection() and saveJpeg() share across encoders, so the
+         * delete runs under the same lock as the EXIF writes. */
+        android::AutoMutex lock(mLock);
+        delete exif;
+    }
 
     if (deliver) {
         mFrameProvider->returnFrame(camera_buffer, type);
