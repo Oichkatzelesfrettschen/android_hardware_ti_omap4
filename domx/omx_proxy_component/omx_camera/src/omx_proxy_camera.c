@@ -82,6 +82,8 @@ TIMM_OSAL_PTR cam_mutex = NULL;
 int dcc_flag = 0;
 /* To store DCC buffer size */
 OMX_S32 dccbuf_size = 0;
+/* Size of the DCC buffer as allocated and mapped; dccbuf_size shrinks to the copied bytes. */
+static OMX_S32 dccbuf_alloc_size = 0;
 /* DCC buff accessors */
 MEMPLUGIN_BUFFER_ACCESSOR sDccBuffer;
 OMX_BOOL dcc_loaded = OMX_FALSE;
@@ -120,6 +122,7 @@ OMX_ERRORTYPE OMX_CameraVtcFreeMemory(OMX_IN OMX_HANDLETYPE hComponent)
                 DOMX_ERROR("%s: DOMX: Unexpected error occurred while Unregistering Y Buffer#%d: eRPCError = 0x%x", __func__, i, eRPCError);
             }
             delBuffer_prop.sBuffer_accessor.pBufferHandle =  pCamPrv->sInternalBuffers[i][0].pBufferHandle;
+            delBuffer_prop.sBuffer_accessor.bufferFd = -1;
             MemPlugin_Free(pCompPrv->pMemPluginHandle,pCompPrv->nMemmgrClientDesc,&delBuffer_params,&delBuffer_prop);
             pCamPrv->sInternalBuffers[i][0].pRegBufferHandle = NULL;
             pCamPrv->sInternalBuffers[i][0].pBufferHandle = NULL;
@@ -131,6 +134,7 @@ OMX_ERRORTYPE OMX_CameraVtcFreeMemory(OMX_IN OMX_HANDLETYPE hComponent)
                 DOMX_ERROR("%s: DOMX: Unexpected error occurred while Unregistering UV Buffer#%d: eRPCError = 0x%x", __func__, i, eRPCError);
             }
             delBuffer_prop.sBuffer_accessor.pBufferHandle =  pCamPrv->sInternalBuffers[i][1].pBufferHandle;
+            delBuffer_prop.sBuffer_accessor.bufferFd = -1;
             MemPlugin_Free(pCompPrv->pMemPluginHandle,pCompPrv->nMemmgrClientDesc,&delBuffer_params,&delBuffer_prop);
             pCamPrv->sInternalBuffers[i][1].pRegBufferHandle = NULL;
             pCamPrv->sInternalBuffers[i][1].pBufferHandle = NULL;
@@ -278,6 +282,7 @@ static OMX_ERRORTYPE ComponentPrivateDeInit(OMX_IN OMX_HANDLETYPE hComponent)
             for (j = 0; j < MAX_NUM_INTERNAL_BUFFERS; j++) {
                 if (pCamPrv->gComponentBufferAllocation[i][j]) {
                     delBuffer_prop.sBuffer_accessor.pBufferHandle = pCamPrv->gComponentBufferAllocation[i][j];
+                    delBuffer_prop.sBuffer_accessor.bufferFd = -1;
                     MemPlugin_Free(pCompPrv->pMemPluginHandle,pCompPrv->nMemmgrClientDesc,&delBuffer_params,&delBuffer_prop);
                 }
                 pCamPrv->gComponentBufferAllocation[i][j] = NULL;
@@ -355,6 +360,7 @@ static OMX_ERRORTYPE Camera_SendCommand(OMX_IN OMX_HANDLETYPE hComponent,
                 for (j = 0; j < MAX_NUM_INTERNAL_BUFFERS; j++) {
                      if (pCamPrv->gComponentBufferAllocation[i][j]) {
                      delBuffer_prop.sBuffer_accessor.pBufferHandle = pCamPrv->gComponentBufferAllocation[i][j];
+                     delBuffer_prop.sBuffer_accessor.bufferFd = -1;
                         MemPlugin_Free(pCompPrv->pMemPluginHandle, pCompPrv->nMemmgrClientDesc,
                                        &delBuffer_params,&delBuffer_prop);
                         pCamPrv->gComponentBufferAllocation[i][j] = NULL;
@@ -712,18 +718,26 @@ OMX_ERRORTYPE DCC_Init(OMX_HANDLETYPE hComponent)
      }
        pComponentPrivate->bMapBuffers = OMX_TRUE;
 
-       eMemError = MemPlugin_Open(pComponentPrivate->pMemPluginHandle,&(pComponentPrivate->nMemmgrClientDesc));
-       if(eMemError != MEMPLUGIN_ERROR_NONE)
+       /* OMX_ProxyCommonInit() already opened the component's ION client;
+        * a second open would replace the descriptor and leak the first. */
+       if (pComponentPrivate->nMemmgrClientDesc == 0)
        {
-               DOMX_ERROR("Mem manager client creation failed!!!");
-               eError = OMX_ErrorInsufficientResources;
-               goto EXIT;
+               eMemError = MemPlugin_Open(pComponentPrivate->pMemPluginHandle,&(pComponentPrivate->nMemmgrClientDesc));
+               if(eMemError != MEMPLUGIN_ERROR_NONE)
+               {
+                       DOMX_ERROR("Mem manager client creation failed!!!");
+                       eError = OMX_ErrorInsufficientResources;
+                       goto EXIT;
+               }
        }
        dccbuf_size = (dccbuf_size + LINUX_PAGE_SIZE -1) & ~(LINUX_PAGE_SIZE - 1);
        MEMPLUGIN_BUFFER_PARAMS_INIT(sDccBuff_params);
        sDccBuff_params.nWidth = dccbuf_size;
        sDccBuff_params.bMap = pComponentPrivate->bMapBuffers;
        eMemError = MemPlugin_Alloc(pComponentPrivate->pMemPluginHandle,pComponentPrivate->nMemmgrClientDesc,&sDccBuff_params,&sDccBuff_prop);
+       PROXY_assert(eMemError == MEMPLUGIN_ERROR_NONE, OMX_ErrorInsufficientResources,
+               "DCC buffer allocation failed");
+       dccbuf_alloc_size = dccbuf_size;
        sDccBuffer.pBufferHandle = sDccBuff_prop.sBuffer_accessor.pBufferHandle;
        sDccBuffer.pBufferMappedAddress = sDccBuff_prop.sBuffer_accessor.pBufferMappedAddress;
        sDccBuffer.bufferFd = sDccBuff_prop.sBuffer_accessor.bufferFd;
@@ -897,11 +911,15 @@ void DCC_DeInit(OMX_HANDLETYPE hComponent)
        pComponentPrivate = (PROXY_COMPONENT_PRIVATE *)pHandle->pComponentPrivate;
        if (sDccBuffer.pBufferHandle)
        {
+               /* Free with the parameters of the allocation so the plugin
+                * unmaps the whole buffer and closes its share descriptor. */
                MEMPLUGIN_BUFFER_PARAMS_INIT(sDccBuff_params);
                sDccBuff_prop.sBuffer_accessor.pBufferHandle = sDccBuffer.pBufferHandle;
                sDccBuff_prop.sBuffer_accessor.pBufferMappedAddress = sDccBuffer.pBufferMappedAddress;
                sDccBuff_prop.sBuffer_accessor.pRegBufferHandle = sDccBuffer.pRegBufferHandle;
-               sDccBuff_params.nWidth = dccbuf_size;
+               sDccBuff_prop.sBuffer_accessor.bufferFd = sDccBuffer.bufferFd;
+               sDccBuff_params.nWidth = dccbuf_alloc_size;
+               sDccBuff_params.bMap = pComponentPrivate->bMapBuffers;
                MemPlugin_Free(pComponentPrivate->pMemPluginHandle,pComponentPrivate->nMemmgrClientDesc,&sDccBuff_params,&sDccBuff_prop);
                sDccBuffer.pBufferHandle = NULL;
                sDccBuffer.bufferFd = -1;

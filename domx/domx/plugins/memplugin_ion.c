@@ -276,8 +276,9 @@ MEMPLUGIN_ERRORTYPE MemPlugin_ION_Free(__unused void *pMemPluginHandle,OMX_U32 n
     {
     munmap(pIonBufferProp->sBuffer_accessor.pBufferMappedAddress, pIonBufferParams->nHeight * pIonBufferParams->nWidth);
     }
-    //close
-    close(pIonBufferProp->sBuffer_accessor.bufferFd);
+    //close the share descriptor when the caller tracked one
+    if (pIonBufferProp->sBuffer_accessor.bufferFd >= 0)
+        close(pIonBufferProp->sBuffer_accessor.bufferFd);
     //free
     ion_free(nClient, (ion_user_handle_t)pIonBufferProp->sBuffer_accessor.pBufferHandle);
 
