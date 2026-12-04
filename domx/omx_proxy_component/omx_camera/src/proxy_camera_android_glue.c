@@ -116,14 +116,17 @@ OMX_ERRORTYPE GLUE_CameraSetParam(OMX_IN OMX_HANDLETYPE
 					      bufferalloc, &bufferalloc->pBuf[0], 1);
                 if (eError != OMX_ErrorNone) {
                    MemPlugin_Free(pCompPrv->pMemPluginHandle,pCompPrv->nMemmgrClientDesc, &newBuffer_params,&newBuffer_prop);
+                   newBuffer_prop.sBuffer_accessor.bufferFd = -1;
                 } else {
                    if (pCamPrv->gComponentBufferAllocation[port][index]) {
 					   delBuffer_prop.sBuffer_accessor.pBufferHandle = pCamPrv->gComponentBufferAllocation[port][index];
+					   delBuffer_prop.sBuffer_accessor.bufferFd = -1;
                        MemPlugin_Free(pCompPrv->pMemPluginHandle,pCompPrv->nMemmgrClientDesc,&delBuffer_params,&delBuffer_prop);
                    }
                    pCamPrv->gComponentBufferAllocation[port][index] = newBuffer_prop.sBuffer_accessor.pBufferHandle;
                 }
-		close (newBuffer_prop.sBuffer_accessor.bufferFd);
+		if ((OMX_S32)newBuffer_prop.sBuffer_accessor.bufferFd >= 0)
+			close (newBuffer_prop.sBuffer_accessor.bufferFd);
 		newBuffer_prop.sBuffer_accessor.bufferFd = -1;
         }
 #endif
@@ -219,6 +222,7 @@ OMX_ERRORTYPE GLUE_CameraVtcAllocateMemory(OMX_IN OMX_HANDLETYPE hComponent, OMX
             }
             MEMPLUGIN_BUFFER_PARAMS_INIT(delBuffer_params);
             delBuffer_prop.sBuffer_accessor.pBufferHandle = pCamPrv->sInternalBuffers[i][0].pBufferHandle;
+            delBuffer_prop.sBuffer_accessor.bufferFd = -1;
 			MemPlugin_Free(pCompPrv->pMemPluginHandle,pCompPrv->nMemmgrClientDesc,&delBuffer_params,&delBuffer_prop );
 			pCamPrv->sInternalBuffers[i][0].pBufferHandle = NULL;
 			goto EXIT;

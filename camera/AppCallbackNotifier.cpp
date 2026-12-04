@@ -28,6 +28,7 @@ namespace Camera {
 
 const int AppCallbackNotifier::NOTIFIER_TIMEOUT = -1;
 android::KeyedVector<void*, android::sp<Encoder_libjpeg> > gEncoderQueue;
+static android::Mutex gEncoderQueueLock;
 
 void AppCallbackNotifierEncoderCallback(void* main_jpeg,
                                         void* thumb_jpeg,
@@ -38,9 +39,9 @@ void AppCallbackNotifierEncoderCallback(void* main_jpeg,
                                         void* cookie4,
                                         bool canceled)
 {
-    if (cookie1 && !canceled) {
+    if (cookie1) {
         AppCallbackNotifier* cb = (AppCallbackNotifier*) cookie1;
-        cb->EncoderDoneCb(main_jpeg, thumb_jpeg, type, cookie2, cookie3, cookie4);
+        cb->EncoderDoneCb(main_jpeg, thumb_jpeg, type, cookie2, cookie3, cookie4, canceled);
     }
 
     if (main_jpeg) {
@@ -57,13 +58,16 @@ void AppCallbackNotifierEncoderCallback(void* main_jpeg,
 
 /*--------------------NotificationHandler Class STARTS here-----------------------------*/
 
-void AppCallbackNotifier::EncoderDoneCb(void* main_jpeg, void* thumb_jpeg, CameraFrame::FrameType type, void* cookie1, void* cookie2, void *cookie3)
+void AppCallbackNotifier::EncoderDoneCb(void* main_jpeg, void* thumb_jpeg, CameraFrame::FrameType type, void* cookie1, void* cookie2, void *cookie3, bool canceled)
 {
-    camera_memory_t* encoded_mem = NULL;
+    /* The encoder callback owns cookie1 (encoded memory) and cookie2 (EXIF
+     * table) on every path, canceled or not; stop() only cancels. */
+    camera_memory_t* encoded_mem = (camera_memory_t*) cookie1;
+    ExifElementsTable* exif = (ExifElementsTable*) cookie2;
+    CameraBuffer *camera_buffer = (CameraBuffer *) cookie3;
     Encoder_libjpeg::params *main_param = NULL, *thumb_param = NULL;
     size_t jpeg_size;
-    uint8_t* src = NULL;
-    CameraBuffer *camera_buffer;
+    bool deliver;
     android::sp<Encoder_libjpeg> encoder = NULL;
 
     LOG_FUNCTION_NAME;
@@ -73,19 +77,17 @@ void AppCallbackNotifier::EncoderDoneCb(void* main_jpeg, void* thumb_jpeg, Camer
     {
     android::AutoMutex lock(mLock);
 
-    if (!main_jpeg) {
+    deliver = (mNotifierState == AppCallbackNotifier::NOTIFIER_STARTED) && !canceled;
+
+    if (!main_jpeg || !deliver) {
         goto exit;
     }
 
-    encoded_mem = (camera_memory_t*) cookie1;
     main_param = (Encoder_libjpeg::params *) main_jpeg;
     jpeg_size = main_param->jpeg_size;
-    camera_buffer = (CameraBuffer *)cookie3;
-    src = main_param->src;
 
     if(encoded_mem && encoded_mem->data && (jpeg_size > 0)) {
-        if (cookie2) {
-            ExifElementsTable* exif = (ExifElementsTable*) cookie2;
+        if (exif) {
             Section_t* exif_section = NULL;
 
             exif->insertExifToJpeg((unsigned char*) encoded_mem->data, jpeg_size);
@@ -99,15 +101,13 @@ void AppCallbackNotifier::EncoderDoneCb(void* main_jpeg, void* thumb_jpeg, Camer
             exif_section = FindSection(M_EXIF);
 
             if (exif_section) {
-                picture = mRequestMemory(-1, jpeg_size + exif_section->Size, 1, NULL);
+                picture = mRequestMemory(-1, jpeg_size + exif_section->Size, 1, mCallbackCookie);
                 if (picture && picture->data) {
                     exif->saveJpeg((unsigned char*) picture->data, jpeg_size + exif_section->Size);
                 }
             }
-            delete exif;
-            cookie2 = NULL;
         } else {
-            picture = mRequestMemory(-1, jpeg_size, 1, NULL);
+            picture = mRequestMemory(-1, jpeg_size, 1, mCallbackCookie);
             if (picture && picture->data) {
                 memcpy(picture->data, encoded_mem->data, jpeg_size);
             }
@@ -146,22 +146,33 @@ void AppCallbackNotifier::EncoderDoneCb(void* main_jpeg, void* thumb_jpeg, Camer
         picture->release(picture);
     }
 
-    if (mNotifierState == AppCallbackNotifier::NOTIFIER_STARTED) {
-        if (encoded_mem) {
-            encoded_mem->release(encoded_mem);
-        }
-        if (cookie2) {
-            delete (ExifElementsTable*) cookie2;
-        }
-        encoder = gEncoderQueue.valueFor(src);
-        if (encoder.get()) {
-            gEncoderQueue.removeItem(src);
-            encoder.clear();
-        }
+    if (encoded_mem) {
+        encoded_mem->release(encoded_mem);
+    }
+    if (exif) {
+        /* ~ExifElementsTable discards the JPEG section state that
+         * FindSection() and saveJpeg() share across encoders, so the
+         * delete runs under the same lock as the EXIF writes. */
+        android::AutoMutex lock(mLock);
+        delete exif;
+    }
+
+    if (deliver) {
         mFrameProvider->returnFrame(camera_buffer, type);
     }
 
     LOG_FUNCTION_NAME_EXIT;
+
+    /* Last access to this notifier: the destructor joins only encoders that
+     * are still queued, so nothing below may touch members. */
+    {
+    android::AutoMutex queueLock(gEncoderQueueLock);
+    encoder = gEncoderQueue.valueFor(main_jpeg);
+    if (encoder.get()) {
+        gEncoderQueue.removeItem(main_jpeg);
+    }
+    }
+    encoder.clear();
 }
 
 /**
@@ -425,7 +436,7 @@ void AppCallbackNotifier::notifyEvent()
                          ( mCameraHal->msgTypeEnabled(CAMERA_MSG_PREVIEW_METADATA) ) )
                         {
                         // WA for an issue inside CameraService
-                        camera_memory_t *tmpBuffer = mRequestMemory(-1, 1, 1, NULL);
+                        camera_memory_t *tmpBuffer = mRequestMemory(-1, 1, 1, mCallbackCookie);
 
                         mDataCb(CAMERA_MSG_PREVIEW_METADATA,
                                 tmpBuffer,
@@ -779,12 +790,12 @@ void AppCallbackNotifier::copyAndSendPictureFrame(CameraFrame* frame, int32_t ms
             size_t size;
 
             size = CameraHal::calculateBufferSize(frame->mBuffer->format, frame->mWidth, frame->mHeight);
-            picture = mRequestMemory(-1, size, 1, NULL);
+            picture = mRequestMemory(-1, size, 1, mCallbackCookie);
             if (picture && picture->data) {
                 copyCroppedNV12(frame, (unsigned char*) picture->data);
             }
         } else {
-            picture = mRequestMemory(-1, frame->mLength, 1, NULL);
+            picture = mRequestMemory(-1, frame->mLength, 1, mCallbackCookie);
 
             if (NULL != picture) {
                 dest = picture->data;
@@ -935,7 +946,7 @@ status_t AppCallbackNotifier::dummyRaw()
          ( NULL != mNotifyCb ) ){
 
         if ( mCameraHal->msgTypeEnabled(CAMERA_MSG_RAW_IMAGE) ) {
-            camera_memory_t *dummyRaw = mRequestMemory(-1, 1, 1, NULL);
+            camera_memory_t *dummyRaw = mRequestMemory(-1, 1, 1, mCallbackCookie);
 
             if ( NULL == dummyRaw ) {
                 CAMHAL_LOGEA("Dummy raw buffer allocation failed!");
@@ -1023,7 +1034,7 @@ void AppCallbackNotifier::notifyFrame()
                     Encoder_libjpeg::params *main_jpeg = NULL, *tn_jpeg = NULL;
                     void* exif_data = NULL;
                     const char *previewFormat = NULL;
-                    camera_memory_t* raw_picture = mRequestMemory(-1, frame->mLength, 1, NULL);
+                    camera_memory_t* raw_picture = mRequestMemory(-1, frame->mLength, 1, mCallbackCookie);
 
                     if(raw_picture) {
                         buf = raw_picture->data;
@@ -1118,7 +1129,10 @@ void AppCallbackNotifier::notifyFrame()
                                                       this,
                                                       raw_picture,
                                                       exif_data, frame->mBuffer);
-                    gEncoderQueue.add(frame->mBuffer->mapped, encoder);
+                    {
+                    android::AutoMutex queueLock(gEncoderQueueLock);
+                    gEncoderQueue.add(main_jpeg, encoder);
+                    }
 #ifdef ANDROID_API_N_OR_LATER
                     encoder->run("jpeg_encoder");
 #else
@@ -1245,7 +1259,7 @@ void AppCallbackNotifier::notifyFrame()
                         else
                             {
                             //TODO: Need to revisit this, should ideally be mapping the TILER buffer using mRequestMemory
-                            camera_memory_t* fakebuf = mRequestMemory(-1, sizeof(buffer_handle_t), 1, NULL);
+                            camera_memory_t* fakebuf = mRequestMemory(-1, sizeof(buffer_handle_t), 1, mCallbackCookie);
                             if( (NULL == fakebuf) || ( NULL == fakebuf->data) || ( NULL == frame->mBuffer))
                                 {
                                 CAMHAL_LOGEA("Error! One of the video buffers is NULL");
@@ -1490,6 +1504,17 @@ AppCallbackNotifier::~AppCallbackNotifier()
     //Delete the display thread
     mNotificationThread.clear();
 
+    /* An encoder callback dereferences this notifier, its frame provider and
+     * the registration cookie, so every queued encoder of this notifier ends
+     * before they are destroyed. The callback dequeues itself under
+     * gEncoderQueueLock, which this join does not hold. */
+    android::Vector<android::sp<Encoder_libjpeg> > encoders = queuedEncoders();
+    for (size_t i = 0; i < encoders.size(); i++) {
+        encoders.editItemAt(i)->cancel();
+        encoders.editItemAt(i)->join();
+    }
+    encoders.clear();
+
 
     ///Free the event and frame providers
     if ( NULL != mEventProvider )
@@ -1615,7 +1640,7 @@ status_t AppCallbackNotifier::startPreviewCallbacks(android::CameraParameters &p
     mPreviewPixelFormat = CameraHal::getPixelFormatConstant(params.getPreviewFormat());
     size = CameraHal::calculateBufferSize(mPreviewPixelFormat, w, h);
 
-    mPreviewMemory = mRequestMemory(-1, size, AppCallbackNotifier::MAX_BUFFERS, NULL);
+    mPreviewMemory = mRequestMemory(-1, size, AppCallbackNotifier::MAX_BUFFERS, mCallbackCookie);
     if (!mPreviewMemory) {
         return NO_MEMORY;
     }
@@ -1767,7 +1792,7 @@ status_t AppCallbackNotifier::initSharedVideoBuffers(CameraBuffer *buffers, uint
 
         for (uint32_t i = 0; i < count; i++)
             {
-            videoMedatadaBufferMemory = mRequestMemory(-1, sizeof(video_metadata_t), 1, NULL);
+            videoMedatadaBufferMemory = mRequestMemory(-1, sizeof(video_metadata_t), 1, mCallbackCookie);
             if((NULL == videoMedatadaBufferMemory) || (NULL == videoMedatadaBufferMemory->data))
                 {
                 CAMHAL_LOGEA("Error! Could not allocate memory for Video Metadata Buffers");
@@ -1859,13 +1884,28 @@ status_t AppCallbackNotifier::releaseRecordingFrame(const void* mem)
         frame = mVideoMetadataBufferReverseMap.valueFor(videoMetadataBuffer);
         CAMHAL_LOGVB("Releasing frame with videoMetadataBuffer=0x%x, videoMetadataBuffer->handle=0x%x & frame handle=0x%x\n",
                        videoMetadataBuffer, videoMetadataBuffer->pHandle, frame);
-#if defined(ANDROID_API_N_OR_LATER) && defined(CAMERAHAL_FREES_METADATA)
-        /* Stock N releases do not free metadata buffers, but a patch to
-         * frameworks/av can resolve this. Considering this wasn't the HAL's
-         * responsibility in previous releases it is recommended to use said
-         * patch instead of this, but the code is left for reference. */
-        native_handle_close(videoMetadataBuffer->pHandle);
-        native_handle_delete(videoMetadataBuffer->pHandle);
+#ifdef ANDROID_API_O_OR_LATER
+        /* The camera device 1.0 HIDL wrapper hands back a native_handle_clone
+         * of the frame handle in pHandle and leaves closing and deleting the
+         * clone to the HAL (CameraDevice::releaseRecordingFrameLocked). Its
+         * plain releaseRecordingFrame path leaves the HAL's own handle in
+         * pHandle, and that handle stays open. */
+        native_handle_t *ownHandle = NULL;
+        if (frame) {
+            if (mUseVideoBuffers) {
+                CameraBuffer *vBuf = mVideoMap.valueFor(frame->opaque);
+                if (vBuf) {
+                    ownHandle = (native_handle_t *) vBuf->opaque;
+                }
+            } else {
+                ownHandle = (native_handle_t *) camera_buffer_get_omx_ptr(frame);
+            }
+        }
+        if (videoMetadataBuffer->pHandle && videoMetadataBuffer->pHandle != ownHandle) {
+            native_handle_close(videoMetadataBuffer->pHandle);
+            native_handle_delete(videoMetadataBuffer->pHandle);
+            videoMetadataBuffer->pHandle = ownHandle;
+        }
 #endif
         }
     else
@@ -1952,12 +1992,26 @@ status_t AppCallbackNotifier::start()
     mNotifierState = AppCallbackNotifier::NOTIFIER_STARTED;
     CAMHAL_LOGDA(" --> AppCallbackNotifier NOTIFIER_STARTED \n");
 
-    gEncoderQueue.clear();
-
     LOG_FUNCTION_NAME_EXIT;
 
     return NO_ERROR;
 
+}
+
+android::Vector<android::sp<Encoder_libjpeg> > AppCallbackNotifier::queuedEncoders()
+{
+    android::Vector<android::sp<Encoder_libjpeg> > encoders;
+    android::AutoMutex queueLock(gEncoderQueueLock);
+
+    for (size_t i = 0; i < gEncoderQueue.size(); i++) {
+        void *owner = NULL;
+        gEncoderQueue.valueAt(i)->getCookies(&owner, NULL, NULL);
+        if (owner == this) {
+            encoders.add(gEncoderQueue.valueAt(i));
+        }
+    }
+
+    return encoders;
 }
 
 status_t AppCallbackNotifier::stop()
@@ -1977,25 +2031,11 @@ status_t AppCallbackNotifier::stop()
     CAMHAL_LOGDA(" --> AppCallbackNotifier NOTIFIER_STOPPED \n");
     }
 
-    while(!gEncoderQueue.isEmpty()) {
-        android::sp<Encoder_libjpeg> encoder = gEncoderQueue.valueAt(0);
-        camera_memory_t* encoded_mem = NULL;
-        ExifElementsTable* exif = NULL;
-
-        if(encoder.get()) {
-            encoder->cancel();
-
-            encoder->getCookies(NULL, (void**) &encoded_mem, (void**) &exif);
-            if (encoded_mem) {
-                encoded_mem->release(encoded_mem);
-            }
-            if (exif) {
-                delete exif;
-            }
-
-            encoder.clear();
-        }
-        gEncoderQueue.removeItemsAt(0);
+    /* Each canceled encoder still runs its callback, which releases its
+     * encoded memory and EXIF table and dequeues itself. */
+    android::Vector<android::sp<Encoder_libjpeg> > encoders = queuedEncoders();
+    for (size_t i = 0; i < encoders.size(); i++) {
+        encoders.editItemAt(i)->cancel();
     }
 
     LOG_FUNCTION_NAME_EXIT;

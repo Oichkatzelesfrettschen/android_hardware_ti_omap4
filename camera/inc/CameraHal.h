@@ -649,6 +649,8 @@ public:
     virtual ~BufferProvider() {}
 };
 
+class Encoder_libjpeg;
+
 /**
   * Class for handling data and notify callbacks to application
   */
@@ -731,7 +733,7 @@ public:
 
     status_t useMetaDataBufferMode(bool enable);
 
-    void EncoderDoneCb(void*, void*, CameraFrame::FrameType type, void* cookie1, void* cookie2, void *cookie3);
+    void EncoderDoneCb(void*, void*, CameraFrame::FrameType type, void* cookie1, void* cookie2, void *cookie3, bool canceled);
 
     void useVideoBuffers(bool useVideoBuffers);
 
@@ -771,6 +773,7 @@ private:
     bool processMessage();
     void releaseSharedVideoBuffers();
     status_t dummyRaw();
+    android::Vector<android::sp<Encoder_libjpeg> > queuedEncoders();
     void copyAndSendPictureFrame(CameraFrame* frame, int32_t msgType);
     void copyAndSendPreviewFrame(CameraFrame* frame, int32_t msgType);
     size_t calculateBufferSize(size_t width, size_t height, const char *pixelFormat);
