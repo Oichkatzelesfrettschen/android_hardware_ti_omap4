@@ -1879,15 +1879,6 @@ status_t AppCallbackNotifier::releaseRecordingFrame(const void* mem)
 
     if(mUseMetaDataBufferMode)
         {
-        /* stopRecording() frees the metadata buffers and clears both maps
-         * under mRecordingLock; a release after it finds no buffer to
-         * touch and no frame to return. */
-        android::AutoMutex lock(mRecordingLock);
-        if (!mRecording)
-            {
-            CAMHAL_LOGDA("Recording frame released after stopRecording");
-            return NO_ERROR;
-            }
         video_metadata_t *videoMetadataBuffer = (video_metadata_t *) mem ;
         /* FIXME remove cast */
         frame = mVideoMetadataBufferReverseMap.valueFor(videoMetadataBuffer);
