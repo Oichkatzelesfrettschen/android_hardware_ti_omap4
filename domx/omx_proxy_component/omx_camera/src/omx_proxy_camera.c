@@ -743,8 +743,18 @@ OMX_ERRORTYPE DCC_Init(OMX_HANDLETYPE hComponent)
        sDccBuffer.bufferFd = sDccBuff_prop.sBuffer_accessor.bufferFd;
        ptempbuf = sDccBuffer.pBufferMappedAddress;
        dccbuf_size = read_DCCdir(ptempbuf, dcc_dir, nIndex);
-       PROXY_assert(dccbuf_size > 0, OMX_ErrorInsufficientResources,
-               "ERROR in copy DCC files into buffer");
+       if (dccbuf_size <= 0)
+       {
+               /* Camera_SendCommand() runs DCC_DeInit() only after a
+                * successful init, so release the buffer here. */
+               DOMX_ERROR("ERROR in copy DCC files into buffer");
+               MemPlugin_Free(pComponentPrivate->pMemPluginHandle,pComponentPrivate->nMemmgrClientDesc,&sDccBuff_params,&sDccBuff_prop);
+               sDccBuffer.pBufferHandle = NULL;
+               sDccBuffer.pBufferMappedAddress = NULL;
+               sDccBuffer.bufferFd = -1;
+               eError = OMX_ErrorInsufficientResources;
+               goto EXIT;
+       }
 EXIT:
        for (i = 0; i < nIndex - 1; i++)
        {

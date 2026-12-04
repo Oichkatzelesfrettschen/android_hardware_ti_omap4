@@ -91,9 +91,10 @@ EXIT:
 MEMPLUGIN_ERRORTYPE MemPlugin_ION_Open(__unused void *pMemPluginHandle,OMX_U32 *pClient)
 {
     MEMPLUGIN_ERRORTYPE    eError = MEMPLUGIN_ERROR_NONE;
-    OMX_U32 memClient = 0;
-    memClient = ion_open();
-    if(memClient == 0)
+    int memClient = ion_open();
+    /* ion_open() returns a negative errno on failure; 0 stays the
+     * "no client" value of nMemmgrClientDesc. */
+    if(memClient <= 0)
     {
         DOMX_ERROR("ion open failed");
         eError = MEMPLUGIN_ERROR_UNDEFINED;
@@ -277,7 +278,7 @@ MEMPLUGIN_ERRORTYPE MemPlugin_ION_Free(__unused void *pMemPluginHandle,OMX_U32 n
     munmap(pIonBufferProp->sBuffer_accessor.pBufferMappedAddress, pIonBufferParams->nHeight * pIonBufferParams->nWidth);
     }
     //close the share descriptor when the caller tracked one
-    if (pIonBufferProp->sBuffer_accessor.bufferFd >= 0)
+    if ((OMX_S32)pIonBufferProp->sBuffer_accessor.bufferFd >= 0)
         close(pIonBufferProp->sBuffer_accessor.bufferFd);
     //free
     ion_free(nClient, (ion_user_handle_t)pIonBufferProp->sBuffer_accessor.pBufferHandle);

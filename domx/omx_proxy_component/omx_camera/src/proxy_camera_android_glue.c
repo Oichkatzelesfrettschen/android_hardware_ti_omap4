@@ -116,6 +116,7 @@ OMX_ERRORTYPE GLUE_CameraSetParam(OMX_IN OMX_HANDLETYPE
 					      bufferalloc, &bufferalloc->pBuf[0], 1);
                 if (eError != OMX_ErrorNone) {
                    MemPlugin_Free(pCompPrv->pMemPluginHandle,pCompPrv->nMemmgrClientDesc, &newBuffer_params,&newBuffer_prop);
+                   newBuffer_prop.sBuffer_accessor.bufferFd = -1;
                 } else {
                    if (pCamPrv->gComponentBufferAllocation[port][index]) {
 					   delBuffer_prop.sBuffer_accessor.pBufferHandle = pCamPrv->gComponentBufferAllocation[port][index];
@@ -124,7 +125,8 @@ OMX_ERRORTYPE GLUE_CameraSetParam(OMX_IN OMX_HANDLETYPE
                    }
                    pCamPrv->gComponentBufferAllocation[port][index] = newBuffer_prop.sBuffer_accessor.pBufferHandle;
                 }
-		close (newBuffer_prop.sBuffer_accessor.bufferFd);
+		if ((OMX_S32)newBuffer_prop.sBuffer_accessor.bufferFd >= 0)
+			close (newBuffer_prop.sBuffer_accessor.bufferFd);
 		newBuffer_prop.sBuffer_accessor.bufferFd = -1;
         }
 #endif
